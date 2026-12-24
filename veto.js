@@ -278,7 +278,7 @@ function fillMatches() {
   for (const m of matches) {
     if (!groups.has(m.date)) groups.set(m.date, Object.assign(document.createElement('optgroup'), { label: label(m.date) }));
     groups.get(m.date).append(Object.assign(document.createElement('option'), {
-      value: m.key, disabled: !canChooseMatch(m),
+      value: m.key, title: m.stage || '', disabled: !canChooseMatch(m),
       textContent: `${m.time || t('pendingTime')} · ${scheduledTeam(m.team1) ? m.team1 : t('pendingTeam')} vs ${scheduledTeam(m.team2) ? m.team2 : t('pendingTeam')}${m.stage ? ` · ${m.stage}` : ''}`
     }));
   }
@@ -331,6 +331,8 @@ async function setupCreate() {
     event.preventDefault();
     showError('');
     try {
+      const selectedMatch = matches?.find(match => match.key === $('vtMatch').value);
+      const tournamentStage = selectedMatch?.stage || '';
       const base = new URL(location.pathname, location.href).href; // this page, here or on the veto site
       const relay = $('vtTransport').value === 'server' ? relayEndpoint('/api/veto-relay', base) : '';
       const submit = $('vtForm').querySelector('[type="submit"]');
@@ -342,6 +344,11 @@ async function setupCreate() {
           $('vtStart').value === 'coin' ? null : Number($('vtStart').value));
         made = await friendlyCaptainLinks(made,base,$('vtTournament').value);
       } finally { submit.disabled = false; }
+      if (tournamentStage) {
+        const admin = new URL(made.links.o);
+        admin.searchParams.set('stage', tournamentStage);
+        made.links.o = admin.href;
+      }
       made.at = Date.now();
       store(LAST_KEY, made);
       const prefill = new URLSearchParams(location.hash.slice(1));
@@ -909,8 +916,11 @@ async function enterRoom(room) {
       const now = el.getBoundingClientRect();
       const dx = old.left - now.left, dy = old.top - now.top;
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
-      el.animate?.([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
-        { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      el.animate?.([
+        { transform: `translate(${dx}px, ${dy}px)`, zIndex: 10 },
+        { transform: `translate(${dx * .15}px, ${dy * .15}px)`, zIndex: 10, offset: .72 },
+        { transform: 'none', zIndex: 10 }
+      ], { duration: 720, easing: 'cubic-bezier(.22,.75,.2,1)' });
     }
   }
 
@@ -1068,7 +1078,10 @@ async function enterRoom(room) {
     }
 
     // The HLTV text is ours: only the admin's link shows it.
-    const result = admin ? resultText(room, state) : '';
+    const rawResult = admin ? resultText(room, state) : '';
+    const stageName = new URLSearchParams(location.search).get('stage')?.trim() || '';
+    const result = rawResult ? [`Map Veto`, stageName, `${room.t[0]} vs ${room.t[1]} · ${room.f}`, '', rawResult]
+      .filter((line, index, lines) => index !== 1 || line || lines.some(Boolean)).join('\n') : '';
     $('vtResult').hidden = !result;
     $('vtResultText').textContent = result;
     $('vtLog').replaceChildren(...log.map((entry, i) => describe(entry, i, state)).filter(Boolean)

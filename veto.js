@@ -601,6 +601,16 @@ async function enterRoom(room) {
       const logo = Object.assign(document.createElement('img'), { src, alt: '' });
       logo.onerror = () => logo.remove();
       face.replaceChildren(logo);
+      const coin = {'luntiki.png':'LUNTIKI', 'ww.png':'WW', 'nemesis.png':'NEMESIS', 'y27.png':'Y27'}[file];
+      if (coin) {
+        const art = new Image();
+        art.onload = () => {
+          face.replaceChildren(art);
+          face.classList.add('vt-coin-art');
+        };
+        art.alt = names[team];
+        art.src = '/assets/cc3/' + coin + '.webp';
+      }
       mapLogos[team] = ['ww.png', 'luntiki.png'].includes(file) ? '/assets/teams/cards/' + file : src;
       for (const label of $('vtMaps').querySelectorAll('[data-map-team="' + team + '"]')) showMapLogo(label, team);
     }
@@ -1008,6 +1018,10 @@ async function enterRoom(room) {
         for (const side of ['CT', 'T']) {
           const el = button(t('startOn', side), () => move('side', side));
           el.dataset.side = side;
+          const art = new Image();
+          art.alt = el.textContent;
+          art.onload = () => el.replaceChildren(art);
+          art.src = side === 'CT' ? '/assets/cc3/CT-blue.webp' : '/assets/cc3/T.webp';
           actions.push(el);
         }
       } else {

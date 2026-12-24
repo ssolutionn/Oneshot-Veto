@@ -5,7 +5,8 @@
 // their own and views the other's, spectators view both. Same-browser tabs
 // also talk over a BroadcastChannel. Rules live in veto-room.js. English by
 // default, Russian with the flag (localStorage oneshot-veto-lang).
-import { CC3, MAP_POOL, teamLogo, teamHltv, DEFAULT_SOURCE, SEASON3_SOURCE, scheduleRange, personKey, decodeGviz, parseSchedule } from './core.js';
+import { arrangeCards, adminReport } from './assets/veto-cards.js';
+import { CC3, teamLogo, teamHltv, DEFAULT_SOURCE, SEASON3_SOURCE, scheduleRange, personKey, decodeGviz, parseSchedule } from './core.js';
 import { seal, unseal, VDO_CONNECT_TIMEOUT, VDO_CONNECT_MAX_TIMEOUT, VDO_IDLE_TIMEOUT } from './vdo.js';
 import { ServerRoomLink } from './assets/veto-relay-links.js';
 import { checkRelay } from './assets/veto-relay-client.js';
@@ -331,8 +332,8 @@ async function setupCreate() {
     event.preventDefault();
     showError('');
     try {
-      const selectedMatch = matches?.find(match => match.key === $('vtMatch').value);
-      const tournamentStage = selectedMatch?.stage || '';
+      const selectedMatch = Array.isArray(matches) && matches.find(match => match.key === $('vtMatch').value);
+      const tournamentStage = selectedMatch?.stage || params.get('stage') || '';
       const base = new URL(location.pathname, location.href).href; // this page, here or on the veto site
       const relay = $('vtTransport').value === 'server' ? relayEndpoint('/api/veto-relay', base) : '';
       const submit = $('vtForm').querySelector('[type="submit"]');
@@ -572,6 +573,21 @@ async function enterRoom(room) {
       link.hidden = false;
     }
   });
+  const mapLogos = [];
+  function showMapLogo(label, team) {
+    const src = mapLogos[team];
+    if (!src) return;
+    const badge = Object.assign(document.createElement('img'), { src, alt: names[team], title: names[team] });
+    badge.onerror = () => label.textContent = names[team];
+    label.replaceChildren(badge);
+  }
+  function mapTeam(team) {
+    const label = document.createElement('span');
+    label.dataset.mapTeam = team;
+    label.textContent = names[team];
+    showMapLogo(label, team);
+    return label;
+  }
   teamLogos().then(logos => {
     for (const team of [0, 1]) {
       const file = teamLogo(logos, names[team]);
@@ -585,6 +601,8 @@ async function enterRoom(room) {
       const logo = Object.assign(document.createElement('img'), { src, alt: '' });
       logo.onerror = () => logo.remove();
       face.replaceChildren(logo);
+      mapLogos[team] = ['ww.png', 'luntiki.png'].includes(file) ? '/assets/teams/cards/' + file : src;
+      for (const label of $('vtMaps').querySelectorAll('[data-map-team="' + team + '"]')) showMapLogo(label, team);
     }
   });
   applyWords();
@@ -899,28 +917,31 @@ async function enterRoom(room) {
     showClock(state, nextTurn(room, state));
   }
 
-  // Map cards in veto order: the moves made, the pick waiting for its side,
-  // then the rest of the pool — a chosen map moves to the left at once.
-  function ordered(board, state) {
-    const index = new Map(state.actions.map((a, i) => [a.map, i]));
-    if (state.pending) index.set(state.pending.map, state.actions.length);
-    const rank = card => index.has(card.map) ? index.get(card.map) : 100 + MAP_POOL.indexOf(card.map);
-    return [...board].sort((x, y) => rank(x) - rank(y));
-  }
-  // Cards slide to their new place instead of jumping (FLIP).
+  let lastBoard = '';
   function slide(before) {
     if (!before.size || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     for (const el of $('vtMaps').children) {
       const old = before.get(el.dataset.map);
       if (!old) continue;
       const now = el.getBoundingClientRect();
-      const dx = old.left - now.left, dy = old.top - now.top;
-      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
-      el.animate?.([
-        { transform: `translate(${dx}px, ${dy}px)`, zIndex: 10 },
-        { transform: `translate(${dx * .15}px, ${dy * .15}px)`, zIndex: 10, offset: .72 },
-        { transform: 'none', zIndex: 10 }
-      ], { duration: 720, easing: 'cubic-bezier(.22,.75,.2,1)' });
+      const dx = old.rect.left - now.left, dy = old.rect.top - now.top;
+      const banned = el.dataset.status === 'ban' && old.status !== 'ban';
+      const from = 'translate(' + dx + 'px,' + dy + 'px)';
+      if (banned || (el.dataset.status === 'pick' && old.status !== 'pick')) {
+        const timing = { duration: 1450, easing: 'cubic-bezier(.34,0,.66,1)' };
+        el.animate?.([
+          { transform: from, zIndex: 20 },
+          { transform: from + ' translateY(-24px) scale(1.035)', zIndex: 20, offset: .10 },
+          { transform: 'translateY(-24px) scale(1.02)', zIndex: 20, offset: .90 },
+          { transform: 'none', zIndex: 20 }
+        ], timing);
+        if (banned) el.querySelector(':scope > img')?.animate?.([
+          { filter: 'none' }, { filter: 'grayscale(1) brightness(.43)' }
+        ], timing);
+      } else if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
+        el.animate?.([{ transform: from }, { transform: 'none' }],
+          { duration: 1150, easing: 'cubic-bezier(.34,0,.66,1)' });
+      }
     }
   }
 
@@ -1024,49 +1045,63 @@ async function enterRoom(room) {
     const choosing = mine && coin === 'shown' && (turn.kind === 'ban' || turn.kind === 'pick');
     const order = new Map(state.actions.map((a, i) => [a.map, i + 1]));
     if (state.pending) order.set(state.pending.map, state.actions.length + 1);
-    const before = new Map([...$('vtMaps').children].map(el => [el.dataset.map, el.getBoundingClientRect()]));
-    $('vtMaps').replaceChildren(...ordered(mapBoard(room, state), state).map(card => {
-      const el = document.createElement('button');
-      el.type = 'button';
-      el.className = 'vt-map';
-      el.dataset.map = card.map;
-      el.dataset.status = card.status;
-      el.disabled = !choosing || card.status !== 'open' || busy;
-      el.classList.toggle('is-selected', selected === card.map);
-      el.setAttribute('aria-pressed', String(selected === card.map));
-      const img = Object.assign(document.createElement('img'), { src: `/assets/maps/${card.map}.jpg`, alt: '' });
-      img.onerror = () => img.remove();
-      const name = Object.assign(document.createElement('span'), { className: 'vt-map-name', textContent: card.map });
-      const tag = document.createElement('span');
-      tag.className = 'vt-map-tag';
-      const decided = card.status === 'ban' || card.status === 'pick';
-      if (decided) tag.textContent = names[card.team];
-      else if (card.status === 'decider') tag.textContent = room.f === 'BO1' ? t('tagPlay') : room.f === 'BO2' ? t('tagMap2') : 'DECIDER';
-      const side = document.createElement('span');
-      side.className = 'vt-map-side';
-      if (card.side) {
-        const mark = Object.assign(document.createElement('b'), { className: 'vt-side', textContent: card.side });
-        mark.dataset.side = card.side;
-        side.append(`${names[card.sideTeam]} · `, mark);
+    const board = mapBoard(room, state);
+    const signature = JSON.stringify([board, [...order], lang]);
+    // A presence update or the end of a submission must not interrupt a slide.
+    if (signature === lastBoard) {
+      for (const el of $('vtMaps').children) {
+        el.disabled = !choosing || el.dataset.status !== 'open' || busy;
+        el.classList.toggle('is-selected', selected === el.dataset.map);
+        el.setAttribute('aria-pressed', String(selected === el.dataset.map));
       }
-      else if (card.status === 'pick') side.textContent = t('choosingShort');
-      const num = Object.assign(document.createElement('span'), { className: 'vt-map-num', textContent: order.get(card.map) || '' });
-      if (decided) {
-        num.classList.add('vt-map-action');
-        const action = Object.assign(document.createElement('span'), {
-          className: 'vt-map-action-label', textContent: card.status.toUpperCase()
+    } else {
+      lastBoard = signature;
+      const before = new Map([...$('vtMaps').children].map(el => [el.dataset.map, {
+        rect: el.getBoundingClientRect(), status: el.dataset.status
+      }]));
+      const rest = arrangeCards(board, order, room.f);
+      $('vtMaps').replaceChildren(...rest.map(card => {
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'vt-map';
+        el.dataset.map = card.map;
+        el.dataset.status = card.status;
+        el.disabled = !choosing || card.status !== 'open' || busy;
+        el.classList.toggle('is-selected', selected === card.map);
+        el.setAttribute('aria-pressed', String(selected === card.map));
+        const img = Object.assign(document.createElement('img'), { src: `/assets/maps/${card.map}.jpg`, alt: '' });
+        img.onerror = () => img.remove();
+        const name = Object.assign(document.createElement('span'), { className: 'vt-map-name', textContent: card.map });
+        const tag = document.createElement('span');
+        tag.className = 'vt-map-tag';
+        if (card.status === 'ban' || card.status === 'pick') tag.append(mapTeam(card.team));
+        else if (card.status === 'decider') tag.textContent = room.f === 'BO1' ? t('tagPlay') : room.f === 'BO2' ? t('tagMap2') : 'DECIDER';
+        const side = document.createElement('span');
+        side.className = 'vt-map-side';
+        if (card.side) {
+          const mark = Object.assign(document.createElement('b'), { className: 'vt-side', textContent: card.side });
+          mark.dataset.side = card.side;
+          side.append(mark, mapTeam(card.sideTeam));
+        }
+        else if (card.status === 'pick') side.textContent = t('choosingShort');
+        const num = Object.assign(document.createElement('span'), { className: 'vt-map-num', textContent: order.get(card.map) || '' });
+        if (order.has(card.map)) {
+          num.classList.add('vt-map-action');
+          const action = document.createElement('span');
+          action.className = 'vt-map-action-label';
+          action.textContent = card.status.toUpperCase();
+          num.append(action);
+        }
+        el.append(img, num, name, tag, side);
+        el.addEventListener('click', () => {
+          selected = selected === card.map ? '' : card.map;
+          focusConfirm = !!selected;
+          render();
         });
-        num.append(' ', action);
-      }
-      el.append(img, num, name, tag, side);
-      el.addEventListener('click', () => {
-        selected = selected === card.map ? '' : card.map;
-        focusConfirm = !!selected;
-        render();
-      });
-      return el;
-    }));
-    slide(before);
+        return el;
+      }));
+      slide(before);
+    }
     if (focusConfirm && $('vtActions').firstElementChild) {
       focusConfirm = false;
       $('vtActions').firstElementChild.focus({ preventScroll: true });
@@ -1079,9 +1114,9 @@ async function enterRoom(room) {
 
     // The HLTV text is ours: only the admin's link shows it.
     const rawResult = admin ? resultText(room, state) : '';
-    const stageName = new URLSearchParams(location.search).get('stage')?.trim() || '';
-    const result = rawResult ? [`Map Veto`, stageName, `${room.t[0]} vs ${room.t[1]} · ${room.f}`, '', rawResult]
-      .filter((line, index, lines) => index !== 1 || line || lines.some(Boolean)).join('\n') : '';
+    const stageName = new URLSearchParams(location.search).get('stage') ||
+      new URLSearchParams(location.hash.slice(1)).get('stage');
+    const result = adminReport(rawResult, stageName, room.f);
     $('vtResult').hidden = !result;
     $('vtResultText').textContent = result;
     $('vtLog').replaceChildren(...log.map((entry, i) => describe(entry, i, state)).filter(Boolean)

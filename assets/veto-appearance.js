@@ -136,7 +136,7 @@ function appearance(){
   const ru=document.documentElement.lang==='ru';nav.setAttribute('aria-label',ru?'Порядок вето':'Veto progress');
   const cards=[...maps.querySelectorAll('.vt-map')].map(el=>({
    status:el.dataset.status,
-   side:/(?:^| · )(?:CT|T)$/.test(el.querySelector('.vt-map-side')?.textContent||'')
+   side:!!el.querySelector('.vt-map-side [data-side]')
   }));
   const taken=cards.filter(c=>c.status==='ban'||c.status==='pick').length;
   if(cards.some(c=>c.status==='decider')&&previous!==null&&previous<6&&reveal){

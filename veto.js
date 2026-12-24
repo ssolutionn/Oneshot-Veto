@@ -5,7 +5,7 @@
 // their own and views the other's, spectators view both. Same-browser tabs
 // also talk over a BroadcastChannel. Rules live in veto-room.js. English by
 // default, Russian with the flag (localStorage oneshot-veto-lang).
-import { MAP_POOL, teamLogo, teamHltv, DEFAULT_SOURCE, decodeGviz, parseSchedule } from './core.js';
+import { CC3, MAP_POOL, teamLogo, teamHltv, DEFAULT_SOURCE, SEASON3_SOURCE, scheduleRange, personKey, decodeGviz, parseSchedule } from './core.js';
 import { seal, unseal, VDO_CONNECT_TIMEOUT, VDO_CONNECT_MAX_TIMEOUT, VDO_IDLE_TIMEOUT } from './vdo.js';
 import { ServerRoomLink } from './assets/veto-relay-links.js';
 import { checkRelay } from './assets/veto-relay-client.js';
@@ -14,7 +14,7 @@ import {DEFAULT_TOURNAMENT,friendlyCaptainLinks,resolveRoomLink} from './assets/
 import {shortPathValid} from './assets/veto-short-protocol.js';
 import {
   decodeLink, createRoom, roomSecrets, captainKey, acceptKey, seat, verifyLog, replay, nextTurn,
-  signMove, mergeLog, clock, formatClock, mapBoard, resultText, vetoHeading, adminStage, withStage, captainMessage, spectatorMessage,
+  signMove, mergeLog, clock, formatClock, mapBoard, resultText, captainMessage, spectatorMessage,
   signRoomMessage, verifyRoomMessage, coinCommit, coinNonce, COIN_MOVES
 } from './veto-room.js';
 
@@ -37,7 +37,6 @@ function store(key, value) {
 // ---- Words ----
 const WORDS = {
   en: {
-    matchStage: 'Stage',
     tournament:'Tournament',openingLink:'Opening your captain link…',retryLink:'Try again',
     shortFallback:'Short addresses are temporarily unavailable. These full links work normally.',
     'short-link-invalid':'The captain link is incomplete or damaged. Copy the whole personal link from the admin.',
@@ -50,7 +49,8 @@ const WORDS = {
     title: 'Map veto', createHeading: "New captains' veto",
     createNote: 'The site makes a personal link for each captain, a spectator link and an admin link. By default the captains toss a fair coin; you can instead assign the first pick (first ban in BO1).',
     settings: 'Veto settings', match: 'Match from the schedule', loadingSchedule: 'Loading the schedule…',
-    pickMatch: 'Pick a match — the teams fill in', noMatches: 'No upcoming matches in the schedule',
+    pickMatch: 'Pick a match — the teams fill in', noMatches: 'No matches in the schedule',
+    pendingTeam: 'Team TBC', pendingTime: 'Time TBC', partialSchedule: 'Only part of the schedule is available',
     scheduleFailed: 'The schedule did not load — type the teams below', today: 'today', tomorrow: 'tomorrow', noDate: 'No date',
     team1: 'Team 1', team2: 'Team 2', format: 'Format', timer: 'Timer',
     min5: '5 minutes', min3: '3 minutes', min7: '7 minutes', min10: '10 minutes', min15: '15 minutes', noTimer: 'No timer',
@@ -102,7 +102,6 @@ const WORDS = {
     calling: '🔔 Admin call'
   },
   ru: {
-    matchStage: 'Стадия матча',
     tournament:'Турнир',openingLink:'Открываем личную ссылку капитана…',retryLink:'Повторить',
     shortFallback:'Короткие адреса сейчас недоступны. Эти полные ссылки работают как обычно.',
     'short-link-invalid':'Личная ссылка неполная или повреждена. Скопируй ссылку от админа целиком.',
@@ -115,7 +114,8 @@ const WORDS = {
     title: 'Вето карт', createHeading: 'Новое вето для капитанов',
     createNote: 'Сайт сделает личную ссылку каждому капитану, ссылку зрителей и ссылку админа. По умолчанию капитаны бросают честную монетку; вместо неё можно сразу назначить команду на первый пик (в BO1 — первый бан).',
     settings: 'Настройки вето', match: 'Матч из расписания', loadingSchedule: 'Загружаем расписание…',
-    pickMatch: 'Выбери матч — команды подставятся сами', noMatches: 'В расписании нет предстоящих матчей',
+    pickMatch: 'Выбери матч — команды подставятся сами', noMatches: 'В расписании нет матчей',
+    pendingTeam: 'Команда уточняется', pendingTime: 'Время уточняется', partialSchedule: 'Доступна только часть расписания',
     scheduleFailed: 'Расписание не загрузилось — впиши команды ниже', today: 'сегодня', tomorrow: 'завтра', noDate: 'Без даты',
     team1: 'Команда 1', team2: 'Команда 2', format: 'Формат', timer: 'Таймер',
     min5: '5 минут', min3: '3 минуты', min7: '7 минут', min10: '10 минут', min15: '15 минут', noTimer: 'Без таймера',
@@ -245,18 +245,24 @@ function showLinks(made) {
 }
 relabel.add(() => { if (shownLinks) showLinks(shownLinks); });
 const RESTORE_FOR = 6 * 3600000;
-// The schedule sheet the panel reads (its own source if changed there):
-// matches from today (MSK) on fill the teams, nobody types them.
+// Use the panel's Season 3 schedule unless an operator set a custom source.
 const mskDay = (shift = 0) => new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit' })
   .format(new Date(Date.now() + shift * 86400000));
 async function scheduleRows(id, gid) {
   const url = new URL(`https://docs.google.com/spreadsheets/d/${id}/gviz/tq`);
-  url.search = new URLSearchParams({ gid, range: 'A1:N300', headers: '1', tqx: 'out:json', _t: String(Date.now()) });
+  const range = id === CC3.id ? 'A6:N22' : id === SEASON3_SOURCE.scheduleId ? scheduleRange(id, gid) : 'A1:Z300';
+  url.search = new URLSearchParams({ gid, range, headers: '1', tqx: 'out:json', _t: String(Date.now()) });
   const response = await fetch(url, { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(20000) });
   if (!response.ok) throw new Error(`Google Sheets ${response.status}`);
   return decodeGviz(await response.text());
 }
 let matches = null;
+let partialSchedule = false;
+const scheduledTeam = name => !/^(?:tbd|tba|tbc|winner|loser|уточняется)(?:\s|$)/i.test(name) && personKey(name);
+function canChooseMatch(match) {
+  const a = scheduledTeam(match.team1), b = scheduledTeam(match.team2);
+  return Boolean(a && b && a !== b);
+}
 function fillMatches() {
   const select = $('vtMatch');
   const kept = select.value;
@@ -266,40 +272,45 @@ function fillMatches() {
     select.title = matches.message;
     return;
   }
+  select.title = partialSchedule ? t('partialSchedule') : '';
   const label = date => date === mskDay() ? `${date} · ${t('today')}` : date === mskDay(1) ? `${date} · ${t('tomorrow')}` : date || t('noDate');
   const groups = new Map();
   for (const m of matches) {
     if (!groups.has(m.date)) groups.set(m.date, Object.assign(document.createElement('optgroup'), { label: label(m.date) }));
     groups.get(m.date).append(Object.assign(document.createElement('option'), {
-      title: m.stage || '', value: JSON.stringify([m.team1, m.team2]),
-      textContent: `${m.time} · ${m.team1} vs ${m.team2}${m.stage ? ` · ${m.stage}` : ''}`
+      value: m.key, disabled: !canChooseMatch(m),
+      textContent: `${m.time || t('pendingTime')} · ${scheduledTeam(m.team1) ? m.team1 : t('pendingTeam')} vs ${scheduledTeam(m.team2) ? m.team2 : t('pendingTeam')}${m.stage ? ` · ${m.stage}` : ''}`
     }));
   }
-  const first = Object.assign(document.createElement('option'), { value: '', textContent: matches.length ? t('pickMatch') : t('noMatches') });
+  const first = Object.assign(document.createElement('option'), { value: '',
+    textContent: t(partialSchedule ? 'partialSchedule' : matches.length ? 'pickMatch' : 'noMatches') });
   select.replaceChildren(first, ...groups.values());
   // The panel's teams (#new&a=&b=) pick their match in the list.
-  const asked = kept || JSON.stringify([$('vtTeamA').value, $('vtTeamB').value]);
-  const matching = [...select.options].filter(o => o.value === asked);
-  if (matching.length === 1) {
-    select.value = asked;
-    if (!$('vtMatchStage').value) $('vtMatchStage').value = matching[0].title;
-  }
+  const asked = matches.find(m => canChooseMatch(m) &&
+    personKey(m.team1) === personKey($('vtTeamA').value) && personKey(m.team2) === personKey($('vtTeamB').value));
+  select.value = matches.some(m => m.key === kept && canChooseMatch(m)) ? kept : asked?.key || '';
 }
 relabel.add(fillMatches);
 async function loadMatches() {
-  let source = DEFAULT_SOURCE;
-  try { source = { ...DEFAULT_SOURCE, ...(JSON.parse(localStorage.getItem('webcam-desk-source')) || {}) }; } catch { /* default */ }
+  const cc3 = $('vtTournament').value === CC3.name;
+  let source = cc3 ? CC3 : SEASON3_SOURCE;
+  try {
+    const saved = JSON.parse(localStorage.getItem('webcam-desk-source'));
+    const sheet = saved?.scheduleId || saved?.id;
+    if (!cc3 && /^[\w-]{20,100}$/.test(sheet || '') && /^\d+$/.test(saved.scheduleGid || '') &&
+        (saved.selected === true || sheet !== DEFAULT_SOURCE.scheduleId || saved.scheduleGid !== DEFAULT_SOURCE.scheduleGid)) source = saved;
+  } catch { /* use the current season */ }
   const id = source.scheduleId || source.id, gid = source.scheduleGid;
   try {
-    if (!gid) throw new Error('no schedule sheet');
-    const tabs = [scheduleRows(id, gid)];
-    if (id === DEFAULT_SOURCE.scheduleId && gid === DEFAULT_SOURCE.scheduleGid) {
-      tabs.push(scheduleRows(id, DEFAULT_SOURCE.playoffsGid).catch(() => []));
-    }
-    const rows = (await Promise.all(tabs)).flat();
+    const season3 = id === SEASON3_SOURCE.scheduleId && [SEASON3_SOURCE.scheduleGid, SEASON3_SOURCE.playoffsGid].includes(gid);
+    const tabs = season3 && gid === SEASON3_SOURCE.scheduleGid ? [gid, SEASON3_SOURCE.playoffsGid] : [gid];
+    const reads = await Promise.allSettled(tabs.map(tab => scheduleRows(id, tab)));
+    if (reads.every(read => read.status === 'rejected')) throw reads[0].reason;
+    partialSchedule = reads.some(read => read.status === 'rejected');
+    const rows = reads.flatMap(read => read.status === 'fulfilled' ? read.value : []);
     const key = date => Number(date.slice(3, 5)) * 100 + Number(date.slice(0, 2));
     const today = key(mskDay());
-    matches = parseSchedule(rows).filter(m => !m.date || key(m.date) >= today);
+    matches = parseSchedule(rows, { includePending: season3 || cc3 }).filter(m => cc3 || season3 || !m.date || key(m.date) >= today);
   } catch (error) { matches = error; }
   fillMatches();
 }
@@ -320,7 +331,6 @@ async function setupCreate() {
     event.preventDefault();
     showError('');
     try {
-      const stage = $('vtMatchStage').value.trim();
       const base = new URL(location.pathname, location.href).href; // this page, here or on the veto site
       const relay = $('vtTransport').value === 'server' ? relayEndpoint('/api/veto-relay', base) : '';
       const submit = $('vtForm').querySelector('[type="submit"]');
@@ -332,12 +342,10 @@ async function setupCreate() {
           $('vtStart').value === 'coin' ? null : Number($('vtStart').value));
         made = await friendlyCaptainLinks(made,base,$('vtTournament').value);
       } finally { submit.disabled = false; }
-      made.links.o = withStage(made.links.o, stage);
       made.at = Date.now();
       store(LAST_KEY, made);
       const prefill = new URLSearchParams(location.hash.slice(1));
       if (prefill.has('new')) {
-        prefill.set('stage', stage);
         for (const [name,value] of Object.entries({a:made.room.t[0],b:made.room.t[1],f:made.room.f,m:made.room.m,start:made.room.starter ?? 'coin',via:relay?'server':'vdo'})) prefill.set(name,String(value));
         history.replaceState(null,'',location.pathname+location.search+'#'+prefill);
       }
@@ -346,16 +354,14 @@ async function setupCreate() {
     } catch (error) { showError(errorText(error.message)); }
   });
   $('vtMatch').addEventListener('change', () => {
-    $('vtMatchStage').value = $('vtMatch').selectedOptions[0]?.title || '';
-    if (!$('vtMatch').value) return;
-    const [a, b] = JSON.parse($('vtMatch').value);
-    $('vtTeamA').value = a;
-    $('vtTeamB').value = b;
+    const match = Array.isArray(matches) && matches.find(m => m.key === $('vtMatch').value);
+    if (!match || !canChooseMatch(match)) return;
+    $('vtTeamA').value = match.team1;
+    $('vtTeamB').value = match.team2;
     choiceOptions();
   });
   const params = new URLSearchParams(location.hash.slice(1));
-  $('vtMatchStage').value = (params.get('stage') || '').slice(0,100);
-  $('vtTournament').value = (params.get('tournament')||DEFAULT_TOURNAMENT).slice(0,60);
+  $('vtTournament').value = (params.get('tournament')||CC3.name).slice(0,60);
   const asked = params.has('new') ? [params.get('a') || '', params.get('b') || '', params.get('f')] : null;
   if (['server','vdo'].includes(params.get('via'))) $('vtTransport').value = params.get('via');
   if (['coin','0','1'].includes(params.get('start'))) $('vtStart').value = params.get('start');
@@ -371,9 +377,8 @@ async function setupCreate() {
     const last = store(LAST_KEY);
     const room = last?.room;
     const fresh = Date.now() - (Number(last?.at) || 0) < RESTORE_FOR;
-    if (fresh && room && room.chooser == null && Array.isArray(room.t) && last.links?.a && last.links?.b && last.links?.s && last.links?.o &&
+    if (fresh && last.tournament === $('vtTournament').value && room && room.chooser == null && Array.isArray(room.t) && last.links?.a && last.links?.b && last.links?.s && last.links?.o &&
         (!asked || (asked[0] === room.t[0] && asked[1] === room.t[1] && asked[2] === room.f && (!params.has('via') || Boolean(room.relay) === (params.get('via') === 'server')) &&
-          (!params.has('stage') || params.get('stage') === adminStage(last.links.o)) &&
           (!params.has('tournament') || params.get('tournament') === (last.tournament||DEFAULT_TOURNAMENT)) &&
           (!params.has('start') || params.get('start') === String(room.starter ?? 'coin'))))) {
       $('vtTeamA').value = room.t[0];
@@ -382,15 +387,14 @@ async function setupCreate() {
       $('vtTimer').value = String(room.m ?? 5);
       $('vtStart').value = String(room.starter ?? 'coin');
       $('vtTransport').value = room.relay ? 'server' : 'vdo';
-      $('vtTournament').value = last.tournament||DEFAULT_TOURNAMENT;
-      $('vtMatchStage').value = adminStage(last.links.o);
+      $('vtTournament').value = params.get('tournament') || CC3.name;
       showLinks({ ...last, restored: true });
     }
   } catch { /* odd saved data: start clean */ }
   choiceOptions();
   loadMatches();
   const logos = await teamLogos();
-  $('vtTeamList').replaceChildren(...Object.keys(logos).sort((a, b) => a.localeCompare(b))
+  $('vtTeamList').replaceChildren(...($('vtTournament').value === CC3.name ? CC3.teams : Object.keys(logos).sort((a, b) => a.localeCompare(b)))
     .map(name => Object.assign(document.createElement('option'), { value: name })));
 }
 
@@ -536,7 +540,7 @@ async function enterRoom(room) {
 
   $('vtTitle').removeAttribute('data-i18n');
   $('vtTitle').textContent = `${names[0]} vs ${names[1]}`;
-  $('vtEyebrow').textContent = `MAP VETO · ${room.f}`;
+  $('vtEyebrow').append(` · ${room.f}`);
   $('vtRoom').hidden = false;
   relabel.add(() => {
     document.title = t('roomTitle', names[0], names[1]);
@@ -561,21 +565,6 @@ async function enterRoom(room) {
       link.hidden = false;
     }
   });
-  const mapLogos = [];
-  function showMapLogo(label, team) {
-    const src = mapLogos[team];
-    if (!src) return;
-    const badge = Object.assign(document.createElement('img'), { src, alt: names[team], title: names[team] });
-    badge.onerror = () => label.textContent = names[team];
-    label.replaceChildren(badge);
-  }
-  function mapTeam(team) {
-    const label = document.createElement('span');
-    label.dataset.mapTeam = team;
-    label.textContent = names[team];
-    showMapLogo(label, team);
-    return label;
-  }
   teamLogos().then(logos => {
     for (const team of [0, 1]) {
       const file = teamLogo(logos, names[team]);
@@ -589,8 +578,6 @@ async function enterRoom(room) {
       const logo = Object.assign(document.createElement('img'), { src, alt: '' });
       logo.onerror = () => logo.remove();
       face.replaceChildren(logo);
-      mapLogos[team] = src;
-      for (const label of $('vtMaps').querySelectorAll('[data-map-team="' + team + '"]')) showMapLogo(label, team);
     }
   });
   applyWords();
@@ -905,31 +892,25 @@ async function enterRoom(room) {
     showClock(state, nextTurn(room, state));
   }
 
-  let lastBoard = '';
+  // Map cards in veto order: the moves made, the pick waiting for its side,
+  // then the rest of the pool — a chosen map moves to the left at once.
+  function ordered(board, state) {
+    const index = new Map(state.actions.map((a, i) => [a.map, i]));
+    if (state.pending) index.set(state.pending.map, state.actions.length);
+    const rank = card => index.has(card.map) ? index.get(card.map) : 100 + MAP_POOL.indexOf(card.map);
+    return [...board].sort((x, y) => rank(x) - rank(y));
+  }
+  // Cards slide to their new place instead of jumping (FLIP).
   function slide(before) {
     if (!before.size || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     for (const el of $('vtMaps').children) {
       const old = before.get(el.dataset.map);
       if (!old) continue;
       const now = el.getBoundingClientRect();
-      const dx = old.rect.left - now.left, dy = old.rect.top - now.top;
-      const banned = el.dataset.status === 'ban' && old.status !== 'ban';
-      const from = 'translate(' + dx + 'px,' + dy + 'px)';
-      if (banned) {
-        const timing = { duration: 1450, easing: 'cubic-bezier(.34,0,.66,1)' };
-        el.animate?.([
-          { transform: from, zIndex: 3 },
-          { transform: from + ' translateY(-10px) scale(1.035)', zIndex: 3, offset: .10 },
-          { transform: 'translateY(-8px) scale(1.02)', zIndex: 3, offset: .90 },
-          { transform: 'none', zIndex: 3 }
-        ], timing);
-        el.querySelector('img')?.animate?.([
-          { filter: 'none' }, { filter: 'grayscale(1) brightness(.43)' }
-        ], timing);
-      } else if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
-        el.animate?.([{ transform: from }, { transform: 'none' }],
-          { duration: 1150, easing: 'cubic-bezier(.34,0,.66,1)' });
-      }
+      const dx = old.left - now.left, dy = old.top - now.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+      el.animate?.([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+        { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
     }
   }
 
@@ -1033,65 +1014,49 @@ async function enterRoom(room) {
     const choosing = mine && coin === 'shown' && (turn.kind === 'ban' || turn.kind === 'pick');
     const order = new Map(state.actions.map((a, i) => [a.map, i + 1]));
     if (state.pending) order.set(state.pending.map, state.actions.length + 1);
-    const board = mapBoard(room, state);
-    const signature = JSON.stringify([board, selected, lang]);
-    // A presence update or the end of a submission must not interrupt a slide.
-    if (signature === lastBoard) {
-      for (const el of $('vtMaps').children) el.disabled = !choosing || el.dataset.status !== 'open' || busy;
-    } else {
-      lastBoard = signature;
-      const before = new Map([...$('vtMaps').children].map(el => [el.dataset.map, {
-        rect: el.getBoundingClientRect(), status: el.dataset.status
-      }]));
-      // Reserve the middle slots for picks, including a pick awaiting its side.
-      const cards = [...board].sort((a, b) =>
-        (order.get(a.map) ?? 100 + MAP_POOL.indexOf(a.map)) -
-        (order.get(b.map) ?? 100 + MAP_POOL.indexOf(b.map)));
-      const picks = cards.filter(card => card.status === 'pick');
-      const rest = cards.filter(card => card.status !== 'pick');
-      const start = { BO2: 3, BO3: 2, BO5: 1 }[room.f] ?? 0;
-      rest.splice(start, 0, ...picks);
-      $('vtMaps').replaceChildren(...rest.map(card => {
-        const el = document.createElement('button');
-        el.type = 'button';
-        el.className = 'vt-map';
-        el.dataset.map = card.map;
-        el.dataset.status = card.status;
-        el.disabled = !choosing || card.status !== 'open' || busy;
-        el.classList.toggle('is-selected', selected === card.map);
-        el.setAttribute('aria-pressed', String(selected === card.map));
-        const img = Object.assign(document.createElement('img'), { src: `/assets/maps/${card.map}.jpg`, alt: '' });
-        img.onerror = () => img.remove();
-        const name = Object.assign(document.createElement('span'), { className: 'vt-map-name', textContent: card.map });
-        const tag = document.createElement('span');
-        tag.className = 'vt-map-tag';
-        if (card.status === 'ban') tag.append(mapTeam(card.team));
-        else if (card.status === 'pick') tag.append(mapTeam(card.team));
-        else if (card.status === 'decider') tag.textContent = room.f === 'BO1' ? t('tagPlay') : room.f === 'BO2' ? t('tagMap2') : 'DECIDER';
-        const side = document.createElement('span');
-        side.className = 'vt-map-side';
-        if (card.side) {
-          const mark = Object.assign(document.createElement('b'), { className: 'vt-side', textContent: card.side });
-          mark.dataset.side = card.side;
-          side.append(mark, mapTeam(card.sideTeam));
-        }
-        else if (card.status === 'pick') side.textContent = t('choosingShort');
-        const num = Object.assign(document.createElement('span'), { className: 'vt-map-num', textContent: order.get(card.map) || '' });
-        if (order.has(card.map)) {
-          const action = document.createElement('span');
-          action.textContent = card.status.toUpperCase();
-          num.append(action);
-        }
-        el.append(...[img, num, name, tag, side].filter(Boolean));
-        el.addEventListener('click', () => {
-          selected = selected === card.map ? '' : card.map;
-          focusConfirm = !!selected;
-          render();
+    const before = new Map([...$('vtMaps').children].map(el => [el.dataset.map, el.getBoundingClientRect()]));
+    $('vtMaps').replaceChildren(...ordered(mapBoard(room, state), state).map(card => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'vt-map';
+      el.dataset.map = card.map;
+      el.dataset.status = card.status;
+      el.disabled = !choosing || card.status !== 'open' || busy;
+      el.classList.toggle('is-selected', selected === card.map);
+      el.setAttribute('aria-pressed', String(selected === card.map));
+      const img = Object.assign(document.createElement('img'), { src: `/assets/maps/${card.map}.jpg`, alt: '' });
+      img.onerror = () => img.remove();
+      const name = Object.assign(document.createElement('span'), { className: 'vt-map-name', textContent: card.map });
+      const tag = document.createElement('span');
+      tag.className = 'vt-map-tag';
+      const decided = card.status === 'ban' || card.status === 'pick';
+      if (decided) tag.textContent = names[card.team];
+      else if (card.status === 'decider') tag.textContent = room.f === 'BO1' ? t('tagPlay') : room.f === 'BO2' ? t('tagMap2') : 'DECIDER';
+      const side = document.createElement('span');
+      side.className = 'vt-map-side';
+      if (card.side) {
+        const mark = Object.assign(document.createElement('b'), { className: 'vt-side', textContent: card.side });
+        mark.dataset.side = card.side;
+        side.append(`${names[card.sideTeam]} · `, mark);
+      }
+      else if (card.status === 'pick') side.textContent = t('choosingShort');
+      const num = Object.assign(document.createElement('span'), { className: 'vt-map-num', textContent: order.get(card.map) || '' });
+      if (decided) {
+        num.classList.add('vt-map-action');
+        const action = Object.assign(document.createElement('span'), {
+          className: 'vt-map-action-label', textContent: card.status.toUpperCase()
         });
-        return el;
-      }));
-      slide(before);
-    }
+        num.append(' ', action);
+      }
+      el.append(img, num, name, tag, side);
+      el.addEventListener('click', () => {
+        selected = selected === card.map ? '' : card.map;
+        focusConfirm = !!selected;
+        render();
+      });
+      return el;
+    }));
+    slide(before);
     if (focusConfirm && $('vtActions').firstElementChild) {
       focusConfirm = false;
       $('vtActions').firstElementChild.focus({ preventScroll: true });
@@ -1105,7 +1070,6 @@ async function enterRoom(room) {
     // The HLTV text is ours: only the admin's link shows it.
     const result = admin ? resultText(room, state) : '';
     $('vtResult').hidden = !result;
-    $('vtReportHeading').textContent = result ? vetoHeading(room, location.href) : '';
     $('vtResultText').textContent = result;
     $('vtLog').replaceChildren(...log.map((entry, i) => describe(entry, i, state)).filter(Boolean)
       .map(text => Object.assign(document.createElement('li'), { textContent: text })));

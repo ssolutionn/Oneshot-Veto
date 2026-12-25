@@ -207,10 +207,15 @@ h1,h2,h3 { font-family:var(--vt-display); font-weight:600; letter-spacing:.02em;
 .vt-button[data-side=CT]:hover:not(:disabled),.vt-button[data-side=T]:hover:not(:disabled) { filter:brightness(1.12); }
 #vtActions:has([data-side]) { flex-wrap:nowrap; }
 #vtActions .vt-button[data-side]:has(img) {
-  background:transparent; border:0; padding:0; width:clamp(118px,13vw,164px);
-  flex:0 1 auto; min-width:0; max-width:min(164px,calc(50% - 5px));
+  width:clamp(150px,18vw,220px); min-height:82px; padding:14px 24px;
+  flex:0 1 auto; min-width:0; max-width:min(220px,calc(50% - 5px));
+  border-radius:18px 10px 18px 10px;
 }
-#vtActions .vt-button[data-side] img { display:block; width:100%; height:auto; }
+#vtActions .vt-button[data-side] img { display:none; }
+#vtActions .vt-button[data-side]::before {
+  content:attr(data-side); display:block; font:700 clamp(28px,4vw,48px)/1 var(--vt-display);
+  letter-spacing:.04em; text-shadow:0 2px 0 #16000d;
+}
 .vt-map-num {
   position:absolute !important; top:10px; left:10px; width:26px; height:26px; border-radius:50%;
   display:grid; place-items:center; background:var(--vt-shade); font:600 13px var(--vt-display);
